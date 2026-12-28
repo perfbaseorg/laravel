@@ -7,6 +7,7 @@ use Perfbase\Laravel\Support\PerfbaseErrorHandling;
 use Perfbase\SDK\Exception\PerfbaseException;
 use Perfbase\SDK\Exception\PerfbaseExtensionException;
 use Perfbase\SDK\Exception\PerfbaseInvalidSpanException;
+use Perfbase\Laravel\Support\PackageVersion;
 use Perfbase\SDK\Perfbase as PerfbaseClient;
 use RuntimeException;
 
@@ -189,6 +190,8 @@ abstract class AbstractProfiler
             'environment' => $environment,
             'app_version' => $appVersion,
             'php_version' => $phpVersion,
+            'perfbase.package' => 'laravel',
+            'perfbase.version' => PackageVersion::current(),
         ]);
     }
 
