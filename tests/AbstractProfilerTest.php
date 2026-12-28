@@ -7,6 +7,7 @@ require_once __DIR__ . '/TestHelpers.php';
 use Orchestra\Testbench\TestCase;
 use Perfbase\Laravel\Profiling\AbstractProfiler;
 use Perfbase\Laravel\PerfbaseServiceProvider;
+use Perfbase\Laravel\Support\PackageVersion;
 use Perfbase\SDK\Config;
 use Perfbase\SDK\Perfbase as PerfbaseClient;
 use Perfbase\SDK\SubmitResult;
@@ -249,6 +250,8 @@ class AbstractProfilerTest extends TestCase
         $this->assertEquals('testing', $attributes['environment']);
         $this->assertEquals('1.0.0', $attributes['app_version']);
         $this->assertEquals(phpversion(), $attributes['php_version']);
+        $this->assertSame('laravel', $attributes['perfbase.package']);
+        $this->assertSame(PackageVersion::current(), $attributes['perfbase.version']);
     }
 
     public function testStartProfilingWithSampleRateZero()
