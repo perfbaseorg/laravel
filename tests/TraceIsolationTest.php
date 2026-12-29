@@ -2,12 +2,16 @@
 
 namespace Tests;
 
+use Illuminate\Console\Events\CommandFinished;
+use Illuminate\Console\Events\CommandStarting;
 use Illuminate\Contracts\Queue\Job;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Queue\Events\JobExceptionOccurred;
 use Illuminate\Queue\Events\JobProcessed;
 use Illuminate\Queue\Events\JobProcessing;
+use Illuminate\Queue\Jobs\DatabaseJob;
+use Illuminate\Queue\Jobs\SyncJob;
 use Illuminate\Support\Facades\Event;
 use Mockery;
 use Orchestra\Testbench\TestCase;
@@ -21,6 +25,8 @@ use Perfbase\SDK\Http\HttpClientInterface;
 use Perfbase\SDK\Perfbase as PerfbaseClient;
 use Perfbase\SDK\SubmitResult;
 use RuntimeException;
+use Symfony\Component\Console\Input\ArrayInput;
+use Symfony\Component\Console\Output\NullOutput;
 
 /** Keeps everything it collects until reset(), as the real extension does. */
 class CollectingExtension implements ExtensionInterface
@@ -33,6 +39,9 @@ class CollectingExtension implements ExtensionInterface
 
     public bool $failNextAttribute = false;
 
+    /** @var array<int, string> */
+    public array $openSpans = [];
+
     public function isAvailable(): bool
     {
         return true;
@@ -40,10 +49,12 @@ class CollectingExtension implements ExtensionInterface
 
     public function startSpan(string $spanName, int $flags, array $attributes = []): void
     {
+        $this->openSpans[] = $spanName;
     }
 
     public function stopSpan(string $spanName): void
     {
+        $this->openSpans = array_values(array_diff($this->openSpans, [$spanName]));
     }
 
     public function getSpanData(string $spanName = ''): string
@@ -80,6 +91,7 @@ class CollectingExtension implements ExtensionInterface
     {
         $this->calls = [];
         $this->attributes = [];
+        $this->openSpans = [];
     }
 }
 
@@ -126,7 +138,9 @@ class TraceIsolationTest extends TestCase
         $app['config']->set('perfbase.include.http', ['*']);
         $app['config']->set('perfbase.include.jobs', ['*']);
         $app['config']->set('perfbase.exclude.http', []);
-        $app['config']->set('perfbase.exclude.jobs', []);
+        $app['config']->set('perfbase.exclude.jobs', ['App\\Jobs\\Excluded']);
+        $app['config']->set('perfbase.include.artisan', ['*']);
+        $app['config']->set('perfbase.exclude.artisan', ['queue:work']);
         $app['config']->set('app.version', '1.0.0');
     }
 
@@ -207,6 +221,8 @@ class TraceIsolationTest extends TestCase
         });
         config(['app.version' => '1.0.0']);
 
+        $this->assertSame([], $this->extension->openSpans);
+
         $this->runJob('App\\Jobs\\Second', 'secondCall');
 
         $this->assertCount(1, $this->http->traces);
@@ -254,7 +270,7 @@ class TraceIsolationTest extends TestCase
     public function testSyncJobInsideASyncJobStillFinishesTheOuterJob(): void
     {
         // Sync jobs all report an empty job ID.
-        $outer = $this->job('App\\Jobs\\Outer', '');
+        $outer = $this->job('App\\Jobs\\Outer', '', SyncJob::class);
         Event::dispatch(new JobProcessing('sync', $outer));
         $this->extension->calls[] = 'outerCall';
         $this->runJob('App\\Jobs\\Inner', 'innerCall', null, 'sync', '');
@@ -280,6 +296,92 @@ class TraceIsolationTest extends TestCase
         $this->assertSame(['secondCall'], $this->http->traces[1]['calls']);
     }
 
+    /**
+     * Older Laravel fires no CommandFinished when a command throws.
+     *
+     * @dataProvider jobEndings
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('jobEndings')]
+    public function testCommandLeftOpenByAnUnprofiledJobIsDroppedWithTheJob(bool $jobFails): void
+    {
+        $this->commandStarting('queue:work');
+        $job = $this->job('App\\Jobs\\Excluded');
+        Event::dispatch(new JobProcessing('database', $job));
+        $this->commandStarting('app:import');
+        $this->extension->calls[] = 'firstCall';
+        Event::dispatch($jobFails
+            ? new JobExceptionOccurred('database', $job, new RuntimeException('boom'))
+            : new JobProcessed('database', $job));
+
+        $this->assertNothingHeld();
+        $this->assertCount(0, $this->http->traces);
+
+        $this->runJob('App\\Jobs\\Second', 'secondCall');
+
+        $this->assertCount(1, $this->http->traces);
+        $this->assertSame(['secondCall'], $this->http->traces[0]['calls']);
+        $this->assertSame('jobs', $this->http->traces[0]['attributes']['source']);
+        $this->assertNothingHeld();
+    }
+
+    /** @return array<string, array{bool}> */
+    public static function jobEndings(): array
+    {
+        return ['processed' => [false], 'failed' => [true]];
+    }
+
+    public function testCommandLeftOpenIsDroppedWhenTheNextJobStarts(): void
+    {
+        // Neither end event of the first job fires.
+        Event::dispatch(new JobProcessing('database', $this->job('App\\Jobs\\Excluded')));
+        $this->commandStarting('app:import');
+        $this->extension->calls[] = 'firstCall';
+
+        $this->runJob('App\\Jobs\\Second', 'secondCall');
+
+        $this->assertCount(1, $this->http->traces);
+        $this->assertSame(['secondCall'], $this->http->traces[0]['calls']);
+        $this->assertNothingHeld();
+    }
+
+    public function testRequestAroundASyncJobIsLeftAlone(): void
+    {
+        (new PerfbaseMiddleware())->handle(Request::create('/orders'), function (): Response {
+            $this->extension->calls[] = 'beforeJob';
+            $job = $this->job('App\\Jobs\\Excluded', '', SyncJob::class);
+            Event::dispatch(new JobProcessing('sync', $job));
+            $this->commandStarting('app:import');
+            Event::dispatch(new JobProcessed('sync', $job));
+            $this->extension->calls[] = 'afterJob';
+
+            return new Response('ok');
+        });
+
+        $this->assertCount(1, $this->http->traces);
+        $this->assertSame(['beforeJob', 'afterJob'], $this->http->traces[0]['calls']);
+        $this->assertSame('http', $this->http->traces[0]['attributes']['source']);
+        $this->assertNothingHeld();
+    }
+
+    public function testCommandAroundASyncJobIsLeftAlone(): void
+    {
+        $this->commandStarting('app:import');
+        $this->extension->calls[] = 'beforeJob';
+        $this->runJob('App\\Jobs\\Excluded', 'jobCall', null, 'sync', '');
+        $this->runJob('App\\Jobs\\Inner', 'secondJobCall', null, 'sync', '');
+        $this->assertCount(0, $this->http->traces);
+        Event::dispatch(new CommandFinished('app:import', new ArrayInput([]), new NullOutput(), 0));
+
+        $this->assertCount(1, $this->http->traces);
+        $this->assertSame(['beforeJob', 'jobCall', 'secondJobCall'], $this->http->traces[0]['calls']);
+        $this->assertSame('artisan', $this->http->traces[0]['attributes']['source']);
+    }
+
+    private function commandStarting(string $command): void
+    {
+        Event::dispatch(new CommandStarting($command, new ArrayInput([]), new NullOutput()));
+    }
+
     private function runJob(
         string $name,
         string $call,
@@ -287,7 +389,7 @@ class TraceIsolationTest extends TestCase
         string $connection = 'database',
         ?string $id = null
     ): void {
-        $job = $this->job($name, $id);
+        $job = $this->job($name, $id, $connection === 'sync' ? SyncJob::class : DatabaseJob::class);
         Event::dispatch(new JobProcessing($connection, $job));
         $this->extension->calls[] = $call;
         Event::dispatch($exception === null
@@ -295,9 +397,9 @@ class TraceIsolationTest extends TestCase
             : new JobExceptionOccurred($connection, $job, $exception));
     }
 
-    private function job(string $name, ?string $id = null): Job
+    private function job(string $name, ?string $id = null, string $class = Job::class): Job
     {
-        $job = Mockery::mock(Job::class);
+        $job = Mockery::mock($class);
         $job->allows('getJobId')->andReturns($id ?? $name);
         $job->allows('getQueue')->andReturns('default');
         $job->allows('payload')->andReturns(['displayName' => $name]);

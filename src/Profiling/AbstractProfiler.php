@@ -216,6 +216,51 @@ abstract class AbstractProfiler
     }
 
     /**
+     * The lifecycles profiling right now, in the order they started.
+     *
+     * @internal
+     * @return array<int, self>
+     */
+    public static function activeProfiles(): array
+    {
+        return array_values(self::$activeSpans);
+    }
+
+    /**
+     * Stop, without sending, every profile that is active now but is not in
+     * $earlier. The trace is cleared unless an earlier profile still owns it.
+     *
+     * @internal
+     * @param array<int, self> $earlier
+     * @return array<int, self> The dropped lifecycles
+     */
+    public static function dropProfilesNotIn(array $earlier): array
+    {
+        $dropped = [];
+
+        // Innermost first, so that each one still sees what surrounds it.
+        foreach (array_reverse(self::activeProfiles()) as $lifecycle) {
+            if (in_array($lifecycle, $earlier, true)) {
+                continue;
+            }
+
+            // An outer one in this list may already have cleared it.
+            if ((self::$activeSpans[$lifecycle->spanName] ?? null) !== $lifecycle) {
+                continue;
+            }
+
+            try {
+                $lifecycle->perfbase->stopTraceSpan($lifecycle->spanName);
+            } finally {
+                $lifecycle->discardProfiling();
+                $dropped[] = $lifecycle;
+            }
+        }
+
+        return $dropped;
+    }
+
+    /**
      * Set an attribute for the current trace
      */
     public function setAttribute(string $key, string $value): void
