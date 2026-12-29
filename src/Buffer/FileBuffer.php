@@ -15,6 +15,20 @@ class FileBuffer extends TraceBuffer
 {
     private const NAME = '/^((\d{16})-[0-9a-f-]+\.trace)(?:\.claim-(\d+)-(\w+))?$/';
 
+    /** What write() names a file before it is complete: the trace's id and `.tmp`. */
+    private const TEMPORARY = '/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.tmp\z/';
+
+    /** Each server has a folder of its own, so its size is cached under its own key. */
+    protected function bytesKey(): string
+    {
+        return 'perfbase:buffer-bytes:file:' . sha1($this->host() . '|' . $this->directory());
+    }
+
+    protected function host(): string
+    {
+        return (string) gethostname();
+    }
+
     protected function write(array $header, string $payload): void
     {
         $directory = $this->directory();
@@ -208,9 +222,18 @@ class FileBuffer extends TraceBuffer
         return $files;
     }
 
-    /** @return array<int, string> */
+    /**
+     * Only our own: the folder may be shared with something else.
+     *
+     * @return array<int, string>
+     */
     private function temporaryFiles(): array
     {
-        return glob($this->directory() . '/*.tmp') ?: [];
+        $directory = $this->directory();
+        $names = is_dir($directory) ? (@scandir($directory) ?: []) : [];
+
+        return array_map(function (string $name) use ($directory): string {
+            return $directory . '/' . $name;
+        }, array_values(preg_grep(self::TEMPORARY, $names) ?: []));
     }
 }

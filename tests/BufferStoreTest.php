@@ -13,6 +13,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\ServiceProvider;
+use Perfbase\Laravel\Buffer\FileBuffer;
 use Perfbase\Laravel\Buffer\PendingTrace;
 use Perfbase\Laravel\Buffer\TraceBuffer;
 use Perfbase\Laravel\Lifecycle\ConsoleTraceLifecycle;
@@ -272,6 +273,66 @@ class BufferStoreTest extends BufferTestCase
         $this->assertSame([], $this->scheduled(['perfbase.sending.mode' => 'sync']));
         $this->assertSame([], $this->scheduled(['perfbase.sending.every_minutes' => 0]));
         $this->assertSame([], $this->scheduled(['perfbase.sending.every_minutes' => null]));
+    }
+
+    public function testOnlyItsOwnTemporaryFilesAreDeleted(): void
+    {
+        $this->useMode('file');
+        $folder = $this->directory . '/buffer';
+        mkdir($folder, 0700, true);
+        $uuid = '0b0e7c1a-5d2f-4a6b-9c3d-1e2f3a4b5c6d';
+        $foreign = ['something.tmp', "upload-$uuid.tmp", "$uuid.tmp.tmp", 'cafe-1.tmp'];
+        $make = function (string $name) use ($folder): void {
+            touch("$folder/$name", time() - 7200);
+        };
+
+        array_map($make, array_merge($foreign, ["$uuid.tmp"]));
+        $this->buffer()->expire(time() - 86400);
+        $this->assertSame($this->sorted($foreign), $this->sorted(array_diff((array) scandir($folder), ['.', '..'])));
+
+        $make("$uuid.tmp");
+        $this->buffer()->clear();
+        $this->assertSame($this->sorted($foreign), $this->sorted(array_diff((array) scandir($folder), ['.', '..'])));
+    }
+
+    public function testServersSharingACacheEachCountTheirOwnFolder(): void
+    {
+        config(['perfbase.sending.max_megabytes' => 1]);
+        $this->useMode('file');
+
+        config(['perfbase.sending.file.path' => $this->directory . '/first']);
+        $this->buffer()->store(str_repeat('x', 1000000), '1.0.0', 1);
+        $this->buffer()->renewCachedBytes();
+
+        config(['perfbase.sending.file.path' => $this->directory . '/second']);
+        $this->buffer()->store(str_repeat('y', 100000), '1.0.0', 1);
+        $this->assertSame(1, $this->buffer()->count(), 'The other folder must not fill this one.');
+
+        // Servers usually have the same path, so the host name has to tell them apart.
+        config(['perfbase.sending.file.path' => $this->directory . '/first']);
+        $elsewhere = new class extends FileBuffer {
+            protected function host(): string
+            {
+                return 'another-server';
+            }
+        };
+        // Only the other server's figure is cached when this one stores next.
+        Cache::flush();
+        $elsewhere->renewCachedBytes();
+        $this->buffer()->clear();
+        $this->buffer()->store(str_repeat('z', 100000), '1.0.0', 1);
+        $this->assertSame(1, $this->buffer()->count(), 'Another server must not fill this one.');
+    }
+
+    /**
+     * @param array<int|string, string> $names
+     * @return array<int, string>
+     */
+    private function sorted(array $names): array
+    {
+        sort($names);
+
+        return $names;
     }
 
     public function testServersSharingACacheDoNotLockEachOtherOutOfTheirFiles(): void

@@ -148,7 +148,7 @@ abstract class TraceBuffer
         }
     }
 
-    private function bytesKey(): string
+    protected function bytesKey(): string
     {
         return 'perfbase:buffer-bytes:' . static::class;
     }
