@@ -163,10 +163,7 @@ class PerfbaseServiceProvider extends ServiceProvider
             try {
                 $spanId = $this->getSpanId($event);
                 if ($spanId && isset($this->spans[$spanId])) {
-                    $lifecycle = $this->spans[$spanId];
-                    $this->handleEventData($event, $lifecycle);
-                    $lifecycle->stopProfiling();
-                    unset($this->spans[$spanId]);
+                    $this->finishSpan($event, $spanId);
                 }
             } catch (\Throwable $e) {
                 $this->handleProfilingError($e, 'event_stop');
@@ -178,15 +175,25 @@ class PerfbaseServiceProvider extends ServiceProvider
                 try {
                     $spanId = $this->getSpanId($event);
                     if ($spanId && isset($this->spans[$spanId])) {
-                        $lifecycle = $this->spans[$spanId];
-                        $this->handleEventData($event, $lifecycle);
-                        $lifecycle->stopProfiling();
-                        unset($this->spans[$spanId]);
+                        $this->finishSpan($event, $spanId);
                     }
                 } catch (\Throwable $e) {
                     $this->handleProfilingError($e, 'event_error');
                 }
             });
+        }
+    }
+
+    /** @param JobProcessed|JobExceptionOccurred|CommandFinished $event */
+    private function finishSpan(object $event, string $spanId): void
+    {
+        $lifecycle = $this->spans[$spanId];
+        unset($this->spans[$spanId]);
+
+        try {
+            $this->handleEventData($event, $lifecycle);
+        } finally {
+            $lifecycle->stopProfiling();
         }
     }
 
@@ -210,12 +217,18 @@ class PerfbaseServiceProvider extends ServiceProvider
         return new ConsoleTraceLifecycle($event->command);
     }
 
+    private function queueJobKey(Job $job): string
+    {
+        // Sync jobs all have an empty ID, so a job run inside another would
+        // take over its parent's entry.
+        return (string) ($job->getJobId() ?: spl_object_hash($job));
+    }
+
     /** @param JobProcessing|CommandStarting $event */
     private function storeSpanId(object $event, string $spanId): void
     {
         if ($event instanceof JobProcessing) {
-            $jobId = $event->job->getJobId() ?? spl_object_hash($event->job);
-            $this->queueSpanIds[$jobId] = $spanId;
+            $this->queueSpanIds[$this->queueJobKey($event->job)] = $spanId;
         } elseif ($event instanceof CommandStarting && $event->command) {
             $this->consoleSpanIds[$event->command] = $spanId;
         }
@@ -225,7 +238,7 @@ class PerfbaseServiceProvider extends ServiceProvider
     private function getSpanId(object $event): ?string
     {
         if ($event instanceof JobProcessed || $event instanceof JobExceptionOccurred) {
-            $jobId = $event->job->getJobId() ?? spl_object_hash($event->job);
+            $jobId = $this->queueJobKey($event->job);
             $spanId = $this->queueSpanIds[$jobId] ?? null;
             unset($this->queueSpanIds[$jobId]);
             return $spanId;
@@ -244,7 +257,7 @@ class PerfbaseServiceProvider extends ServiceProvider
     private function handleEventData(object $event, AbstractProfiler $lifecycle): void
     {
         if ($event instanceof JobExceptionOccurred) {
-            $lifecycle->setException($event->exception->getMessage());
+            $lifecycle->setException($event->exception);
         } elseif ($event instanceof CommandFinished) {
             $lifecycle->setExitCode($event->exitCode);
         }

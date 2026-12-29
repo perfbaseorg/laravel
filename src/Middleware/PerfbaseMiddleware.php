@@ -47,15 +47,17 @@ class PerfbaseMiddleware
     private function finishProfiling(HttpTraceLifecycle $lifecycle, ?Response $response, ?Throwable $exception): void
     {
         try {
-            if ($response !== null) {
-                $lifecycle->setResponse($response);
-            }
+            try {
+                if ($response !== null) {
+                    $lifecycle->setResponse($response);
+                }
 
-            if ($exception !== null) {
-                $lifecycle->setException($exception->getMessage());
+                if ($exception !== null) {
+                    $lifecycle->setException($exception);
+                }
+            } finally {
+                $lifecycle->stopProfiling();
             }
-
-            $lifecycle->stopProfiling();
         } catch (Throwable $e) {
             $this->handleProfilingError($e, 'http_stop');
         }
