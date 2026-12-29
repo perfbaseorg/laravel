@@ -275,6 +275,8 @@ A trace is cleared when its request, command or job ends, also when the upload f
 
 Work that runs inside other profiled work (a `sync` job inside a request, a job's `Artisan::call()`) is sent as part of the outer trace, with the outer attributes. Its exceptions are not recorded separately.
 
+A profile started during a queue job that is still open when the job ends is dropped and not sent. This happens on older Laravel when a command throws.
+
 ## Manual spans
 
 Use the facade when you want custom spans inside your own application code:

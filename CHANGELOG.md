@@ -9,3 +9,4 @@ All notable changes to `perfbase/laravel` will be documented in this file.
 - `AbstractProfiler::setException()` now takes the `Throwable` instead of a message string.
 - A profile nested in another of a different kind (such as a `sync` job inside a request) is now sent with the outer trace instead of on its own.
 - A `sync` job run inside another `sync` job no longer leaves the outer job's trace open.
+- A profile started during a queue job (such as an `Artisan::call()` that throws) is now dropped with the job if it is still open.
