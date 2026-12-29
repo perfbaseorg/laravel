@@ -52,6 +52,14 @@ class DatabaseBuffer extends TraceBuffer
         return (int) PendingTrace::query()->sum('size');
     }
 
+    public function newest(): ?string
+    {
+        $row = PendingTrace::query()->orderByDesc('created_at')->orderByDesc('id')->first();
+        $payload = $row instanceof PendingTrace ? base64_decode((string) $row->getAttribute('payload'), true) : false;
+
+        return $payload === false ? null : $payload;
+    }
+
     public function claim(string $token): ?array
     {
         $now = time();

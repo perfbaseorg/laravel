@@ -240,6 +240,7 @@ Schedule::command('perfbase:sync')->everyFiveMinutes()->withoutOverlapping(2);
 
 - `php artisan perfbase:sync --dry-run` shows how much is waiting.
 - `php artisan perfbase:clear` deletes what is waiting. It asks first; `--force` does not.
+- `php artisan perfbase:show` prints the newest waiting trace. See [Show what is sent](#show-what-is-sent).
 - With `file`, only the owner can read the folder, so run the scheduler as the same user as your app. Each server has its own folder and needs its own scheduler.
 - With `database`, a connection of its own (`PERFBASE_BUFFER_CONNECTION`) keeps traces out of your app's transactions.
 
@@ -253,6 +254,17 @@ Schedule::command('perfbase:sync')->everyFiveMinutes()->withoutOverlapping(2);
 - A run stops after 50 seconds. A run that is killed loses nothing; its traces are free again after 2 minutes. A trace the ingest had already accepted may then be sent twice.
 
 `Perfbase::submitTrace()`, which you call yourself for [manual spans](#manual-spans), always sends at once.
+
+## Show what is sent
+
+`perfbase:show` prints a trace in readable form and sends nothing: its attributes, calls, queries, messages and server details.
+
+```bash
+php artisan perfbase:show --run="orders:import --limit=5"   # run a command and print its trace
+php artisan perfbase:show                                   # the newest trace that waits (database or file)
+```
+
+`--run` really runs the command. It ignores the sample rate, but not your `include` and `exclude` lists. It needs an extension that has `perfbase_decode()`.
 
 ## How it behaves
 

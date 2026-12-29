@@ -43,6 +43,9 @@ abstract class AbstractProfiler
      */
     private static array $activeSpans = [];
 
+    /** @var array<int, string>|null The traces of capture() while it runs. */
+    private static ?array $captured = null;
+
     /** @var array<string, string> Hostname => resolved IP ('' when unresolvable), per process. */
     private static array $resolvedHostIps = [];
 
@@ -82,7 +85,7 @@ abstract class AbstractProfiler
     public function startProfiling(): void
     {
         // Check if profiling should occur
-        if (!$this->passesSampleRateCheck() || !$this->shouldProfile()) {
+        if ((self::$captured === null && !$this->passesSampleRateCheck()) || !$this->shouldProfile()) {
             return;
         }
 
@@ -157,9 +160,15 @@ abstract class AbstractProfiler
             return;
         }
 
+        if (self::$captured !== null) {
+            self::$captured[] = $this->takeTrace()['payload'];
+            return;
+        }
+
         $buffer = TraceBuffer::make();
         if ($buffer !== null) {
-            $this->bufferTrace($buffer);
+            $trace = $this->takeTrace();
+            $buffer->store($trace['payload'], $trace['version'], $trace['wire']);
             return;
         }
 
@@ -178,9 +187,31 @@ abstract class AbstractProfiler
     }
 
     /**
-     * Take the finished trace from the extension and keep it for perfbase:sync.
+     * Run something and return its traces instead of sending them. Nothing is
+     * left out by the sample rate.
+     *
+     * @internal
+     * @return array<int, string>
      */
-    private function bufferTrace(TraceBuffer $buffer): void
+    public static function capture(callable $run): array
+    {
+        self::$captured = [];
+
+        try {
+            $run();
+
+            return self::$captured ?? [];
+        } finally {
+            self::$captured = null;
+        }
+    }
+
+    /**
+     * Take the finished trace from the extension.
+     *
+     * @return array{payload: string, version: string, wire: int}
+     */
+    private function takeTrace(): array
     {
         /** @var ExtensionInterface $extension */
         $extension = app()->bound(ExtensionInterface::class)
@@ -201,7 +232,7 @@ abstract class AbstractProfiler
             throw new PerfbaseException('Extension returned no usable trace');
         }
 
-        $buffer->store($payload, $version, $wireVersion);
+        return ['payload' => $payload, 'version' => $version, 'wire' => $wireVersion];
     }
 
     /**

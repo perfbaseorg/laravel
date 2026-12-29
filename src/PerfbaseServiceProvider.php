@@ -16,6 +16,7 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\ServiceProvider;
 use Perfbase\Laravel\Buffer\TraceBuffer;
 use Perfbase\Laravel\Commands\PerfbaseClearCommand;
+use Perfbase\Laravel\Commands\PerfbaseShowCommand;
 use Perfbase\Laravel\Commands\PerfbaseSyncCommand;
 use Perfbase\Laravel\Lifecycle\ConsoleTraceLifecycle;
 use Perfbase\Laravel\Lifecycle\QueueTraceLifecycle;
@@ -78,7 +79,7 @@ class PerfbaseServiceProvider extends ServiceProvider
 
     private function registerBuffering(): void
     {
-        $this->commands([PerfbaseSyncCommand::class, PerfbaseClearCommand::class]);
+        $this->commands([PerfbaseSyncCommand::class, PerfbaseClearCommand::class, PerfbaseShowCommand::class]);
 
         $mode = TraceBuffer::mode();
 
