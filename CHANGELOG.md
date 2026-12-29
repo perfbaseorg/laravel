@@ -7,6 +7,7 @@ All notable changes to `perfbase/laravel` will be documented in this file.
 - Traces can be kept and sent in bulk: set `PERFBASE_SENDING` to `database` or `file`. `sync` stays the default.
 - New commands `perfbase:sync` and `perfbase:clear`. In the two new modes `perfbase:sync` is scheduled for you.
 - New command `perfbase:show` prints what a trace holds without sending it.
+- Requires `perfbase/php-sdk` 1.11 and follows its default flags: the list of running programs is only recorded if you add `TrackProcessList`, and the new flag `TrackHost`, a description of the server, is on.
 - The package now requires `guzzlehttp/guzzle`, which Laravel's Http client uses.
 - The trace is now cleared after a failed upload or a profiling error, so it no longer carries into the next job.
 - The `exception` attribute now holds the exception class name only, not the message.

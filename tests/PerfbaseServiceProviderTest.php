@@ -228,6 +228,16 @@ class PerfbaseServiceProviderTest extends TestCase
         $this->assertSame('https://ingress.perfbase.cloud', $config->getApiUrl());
     }
 
+    public function testDefaultFlagsLeaveOutTheListOfRunningPrograms()
+    {
+        config(['perfbase.flags' => (require __DIR__ . '/../config/perfbase.php')['flags']]);
+
+        $flags = $this->app->make(Config::class)->getFlags();
+
+        $this->assertSame(0, $flags & \Perfbase\SDK\FeatureFlags::TrackProcessList);
+        $this->assertSame(\Perfbase\SDK\FeatureFlags::TrackHost, $flags & \Perfbase\SDK\FeatureFlags::TrackHost);
+    }
+
     public function testServiceProviderBootsInConsole()
     {
         // Simulate running in console
