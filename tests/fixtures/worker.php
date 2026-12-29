@@ -43,6 +43,10 @@ if ($gate) {
     }
 }
 
+$app['events']->listen(Illuminate\Log\Events\MessageLogged::class, function ($logged): void {
+    echo 'log: ' . $logged->message . "\n";
+});
+
 $before = memory_get_usage();
 $code = $kernel->call('perfbase:sync');
 echo $kernel->output();

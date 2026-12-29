@@ -22,7 +22,14 @@ abstract class TraceBuffer
 
     public const BATCH_TRACES = 100;
 
+    /** The ingest's limit on the whole body of a request. */
     public const BATCH_BYTES = 16777216;
+
+    /** `PBB1`, before the first trace. */
+    protected const BODY_BYTES = 4;
+
+    /** Around each payload: two lengths, and a header of 1024 bytes at most. */
+    private const FRAME_BYTES = 1032;
 
     private static bool $unknownModeReported = false;
 
@@ -100,6 +107,12 @@ abstract class TraceBuffer
     protected function isolated(Closure $store): void
     {
         $store();
+    }
+
+    /** What a trace adds to the body of a request, at most. */
+    protected static function bytesInRequest(int $payloadBytes): int
+    {
+        return $payloadBytes + self::FRAME_BYTES;
     }
 
     public static function maxAgeSeconds(): int

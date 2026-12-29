@@ -191,6 +191,63 @@ class BufferProcessTest extends BufferTestCase
         $this->assertLessThan(36 * 1048576, (int) $match[1]);
     }
 
+    /**
+     * The ingest limits the whole body, not the payloads in it.
+     *
+     * @dataProvider backends
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('backends')]
+    public function testTheFramingCountsTowardsTheSizeOfARequest(string $backend): void
+    {
+        ini_set('memory_limit', '512M');
+        $this->useBackend($backend);
+        // 96 bytes under 16 MB together, so only the framing takes them over.
+        $payloads = [];
+        for ($i = 0; $i < 16; $i++) {
+            $payloads[] = random_bytes(1048570);
+            $this->buffer()->store($payloads[$i], '1.0.0', 1);
+        }
+        $this->startIngest();
+
+        $this->assertSame(0, $this->finish($this->startSync('key-one')));
+
+        $requests = $this->requests();
+        $this->assertCount(2, $requests);
+        $sent = [];
+        foreach ($requests as $request) {
+            $sent = array_merge($sent, array_column($request['traces'], 'sha1'));
+        }
+        $this->assertEqualsCanonicalizing(array_map('sha1', $payloads), $sent);
+        $this->assertSame(0, $this->buffer()->count());
+    }
+
+    /**
+     * @dataProvider backends
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('backends')]
+    public function testATraceTooLargeForAnyRequestDoesNotBlockTheOthers(string $backend): void
+    {
+        ini_set('memory_limit', '512M');
+        $this->useBackend($backend);
+        // Fits the limit alone, not with the framing around it.
+        $this->buffer()->store(str_repeat('x', 16 * 1048576 - 50), '1.0.0', 1);
+        usleep(2000);
+        $this->buffer()->store('second', '1.0.0', 1);
+        $this->buffer()->store('third', '1.0.0', 1);
+        $this->startIngest();
+
+        $this->assertSame(0, $this->finish($this->startSync('key-one')));
+
+        $requests = $this->requests();
+        $this->assertCount(1, $requests);
+        $this->assertEqualsCanonicalizing([sha1('second'), sha1('third')], array_column($requests[0]['traces'], 'sha1'));
+        $this->assertSame(0, $this->buffer()->count());
+        $this->assertMatchesRegularExpression(
+            '/log: Perfbase: the ingest refused trace [0-9a-f-]{36} \(413\), it is deleted\./',
+            (string) file_get_contents($this->directory . '/key-one.log')
+        );
+    }
+
     public function testAFailedInsertLeavesTheTransactionOfTheAppUsable(): void
     {
         foreach (['sqlite', 'mysql', 'pgsql'] as $backend) {

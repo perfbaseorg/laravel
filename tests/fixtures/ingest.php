@@ -8,6 +8,12 @@
 $directory = (string) getenv('INGEST_DIR');
 $body = (string) file_get_contents('php://input');
 
+// Like the real ingest: the limit is on the whole body.
+if (strlen($body) > 16 * 1024 * 1024) {
+    http_response_code(413);
+    exit('Payload too large');
+}
+
 $offset = 4;
 $next = function () use ($body, &$offset): string {
     $length = unpack('N', substr($body, $offset, 4))[1];

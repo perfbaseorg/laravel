@@ -122,6 +122,12 @@ class PerfbaseSyncCommand extends Command
         }
 
         $results = $response->status() === 200 ? $response->json('results') : null;
+
+        // A trace too large even on its own can never be sent, and would block the rest.
+        if ($response->status() === 413 && count($traces) === 1) {
+            $results = [['id' => array_values($traces)[0]['id'], 'status' => 413]];
+        }
+
         if (!is_array($results)) {
             $this->failed(sprintf('the ingest answered %d, the traces are kept.', $response->status()));
             return null;

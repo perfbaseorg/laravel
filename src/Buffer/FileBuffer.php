@@ -59,7 +59,7 @@ class FileBuffer extends TraceBuffer
         $now = time();
         $traces = [];
         $damaged = 0;
-        $bytes = 0;
+        $bytes = self::BODY_BYTES;
         $claimed = 0;
 
         foreach ($this->files() as $path => $file) {
@@ -67,7 +67,8 @@ class FileBuffer extends TraceBuffer
                 continue;
             }
 
-            $bytes += (int) @filesize($path);
+            // The file's size, a little more than its payload's.
+            $bytes += self::bytesInRequest((int) @filesize($path));
             if ($claimed === self::BATCH_TRACES || ($claimed > 0 && $bytes > self::BATCH_BYTES)) {
                 break;
             }

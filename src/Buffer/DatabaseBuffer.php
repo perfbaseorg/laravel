@@ -64,13 +64,13 @@ class DatabaseBuffer extends TraceBuffer
         }
 
         $ids = [];
-        $bytes = 0;
+        $bytes = self::BODY_BYTES;
         $groups = [];
         $group = 0;
         $groupBytes = 0;
         foreach ($candidates as $row) {
             $size = (int) $row->getAttribute('size');
-            $bytes += $size;
+            $bytes += self::bytesInRequest($size);
             if ($ids !== [] && $bytes > self::BATCH_BYTES) {
                 break;
             }
