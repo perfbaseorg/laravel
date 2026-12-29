@@ -7,9 +7,9 @@ use GuzzleHttp\Psr7\Utils;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
+use Perfbase\Laravel\Buffer\BufferException;
 use Perfbase\Laravel\Buffer\TraceBuffer;
 use Perfbase\SDK\Config;
-use RuntimeException;
 use Throwable;
 
 class PerfbaseSyncCommand extends Command
@@ -45,7 +45,7 @@ class PerfbaseSyncCommand extends Command
 
             return $this->send($buffer);
         } catch (Throwable $e) {
-            return $this->failed(sprintf('sending failed (%s), the traces are kept.', get_class($e)));
+            return $this->failed(sprintf('sending failed (%s), the traces are kept.', TraceBuffer::reason($e)));
         }
     }
 
@@ -170,18 +170,14 @@ class PerfbaseSyncCommand extends Command
         $body = new Stream(Utils::tryFopen('php://temp', 'w+b'));
         $write = function (string $bytes) use ($body): void {
             if ($body->write($bytes) !== strlen($bytes)) {
-                throw new RuntimeException('No room to build the request');
+                throw new BufferException('No room to build the request');
             }
         };
 
         $write('PBB1');
         foreach ($traces as $i => $trace) {
-            $header = (string) json_encode([
-                'id' => $trace['id'],
-                'w' => $trace['w'],
-                'v' => $trace['v'],
-                't' => $trace['t'],
-            ]);
+            // Checked when the trace was claimed, so there is one.
+            $header = (string) TraceBuffer::header($trace);
             $write(pack('N', strlen($header)) . $header . pack('N', strlen($trace['payload'])));
             $write($trace['payload']);
             unset($traces[$i]['payload'], $trace);

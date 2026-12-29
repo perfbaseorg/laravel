@@ -98,19 +98,7 @@ class DatabaseBuffer extends TraceBuffer
             while (($row = $rows->shift()) instanceof PendingTrace) {
                 $payload = base64_decode((string) $row->getAttribute('payload'), true);
 
-                if (
-                    $payload === false
-                    || $payload === ''
-                    || strlen($payload) !== (int) $row->getAttribute('size')
-                    || (string) $row->getAttribute('uuid') === ''
-                    || (string) $row->getAttribute('extension_version') === ''
-                    || (int) $row->getAttribute('wire_version') <= 0
-                ) {
-                    $damaged[] = $row->getKey();
-                    continue;
-                }
-
-                $traces[] = [
+                $trace = [
                     'key' => $row->getKey(),
                     'id' => (string) $row->getAttribute('uuid'),
                     'w' => (int) $row->getAttribute('wire_version'),
@@ -118,6 +106,21 @@ class DatabaseBuffer extends TraceBuffer
                     't' => (string) $row->getAttribute('created_at'),
                     'payload' => $payload,
                 ];
+
+                if (
+                    $payload === false
+                    || $payload === ''
+                    || strlen($payload) !== (int) $row->getAttribute('size')
+                    || $trace['id'] === ''
+                    || $trace['v'] === ''
+                    || $trace['w'] <= 0
+                    || self::header($trace) === null
+                ) {
+                    $damaged[] = $row->getKey();
+                    continue;
+                }
+
+                $traces[] = $trace;
             }
         }
 

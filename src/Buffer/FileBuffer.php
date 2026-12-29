@@ -3,7 +3,6 @@
 namespace Perfbase\Laravel\Buffer;
 
 use Illuminate\Support\Facades\File;
-use RuntimeException;
 
 /**
  * One file per trace: a JSON header line, then the payload.
@@ -40,7 +39,7 @@ class FileBuffer extends TraceBuffer
 
         try {
             if (File::put($temporary, $data) !== strlen($data)) {
-                throw new RuntimeException('Short write');
+                throw new BufferException('Short write');
             }
             File::chmod($temporary, 0600);
             File::move($temporary, $directory . '/' . $name);
@@ -111,6 +110,7 @@ class FileBuffer extends TraceBuffer
                 || !is_string($header['t'] ?? null)
                 || $payload === ''
                 || ($header['s'] ?? null) !== strlen($payload)
+                || self::header($header) === null
             ) {
                 File::delete($mine);
                 $damaged++;
@@ -182,7 +182,7 @@ class FileBuffer extends TraceBuffer
 
         // Another request may create it at the same moment.
         if (!@mkdir($directory, 0700, true) && !is_dir($directory)) {
-            throw new RuntimeException('Cannot create the trace folder');
+            throw new BufferException('Cannot create the trace folder');
         }
 
         @chmod($directory, 0700);
@@ -204,7 +204,7 @@ class FileBuffer extends TraceBuffer
 
         $names = @scandir($directory);
         if ($names === false) {
-            throw new RuntimeException('Cannot read the trace folder. Run perfbase:sync as the user of your app.');
+            throw new BufferException('Cannot read the trace folder. Run perfbase:sync as the user of your app.');
         }
 
         $files = [];

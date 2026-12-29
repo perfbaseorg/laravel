@@ -279,6 +279,79 @@ class BufferSyncTest extends BufferTestCase
         $this->assertSame(0, $this->buffer()->count());
     }
 
+    /**
+     * @dataProvider stores
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('stores')]
+    public function testATraceWithAHeaderTheIngestCannotReadIsDropped(string $mode): void
+    {
+        $this->useMode($mode);
+        $this->seedTraces(2);
+        $this->buffer()->store('long', str_repeat('9', 2000), 1);
+        $bad = 1;
+        if ($mode === 'database') {
+            // Not UTF-8, so no JSON can be made of it. A file cannot hold this and still be read.
+            $this->buffer()->store('bytes', '1.0.0', 1);
+            PendingTrace::query()->where('payload', base64_encode('bytes'))
+                ->update(['extension_version' => "1.0\xff"]);
+            $bad++;
+        }
+        $this->strictIngest();
+
+        $this->assertSame(0, $this->sync());
+
+        $this->assertSame(['trace-0', 'trace-1'], array_column($this->requests[0], 'payload'));
+        $this->assertSame(0, $this->buffer()->count());
+        $this->assertSame(["Perfbase: removed $bad damaged traces."], array_map('trim', $this->logs));
+    }
+
+    public function testTheAdviceOfAFolderThatCannotBeReadReachesTheOperator(): void
+    {
+        if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+            $this->markTestSkipped('root can read every folder.');
+        }
+        $this->useMode('file');
+        $this->buffer()->store('secretPayload', '1.0.0', 1);
+        chmod($this->directory . '/buffer', 0);
+
+        try {
+            foreach ([[], ['--dry-run' => true]] as $parameters) {
+                $this->logs = [];
+                $this->assertSame(1, $this->sync($parameters));
+
+                foreach ([$this->app[Kernel::class]->output(), implode('', $this->logs)] as $shown) {
+                    $this->assertStringContainsString('Run perfbase:sync as the user of your app.', $shown);
+                    $this->assertStringNotContainsString('secretPayload', $shown);
+                }
+            }
+        } finally {
+            chmod($this->directory . '/buffer', 0700);
+        }
+    }
+
+    /** As the real ingest: a header over 1 KB fails the request, one that is not JSON its trace. */
+    private function strictIngest(): void
+    {
+        Http::fake(function (Request $request) {
+            $traces = self::parseBatch($request->body());
+            $results = [];
+            $offset = 4;
+            foreach ($traces as $trace) {
+                $length = unpack('N', substr($request->body(), $offset, 4))[1];
+                if ($length > 1024) {
+                    return Http::response('Bad Request: Invalid batch', 400);
+                }
+                $offset += 8 + $length + strlen($trace['payload']);
+                $results[] = $trace['header'] === null
+                    ? ['id' => '', 'status' => 400]
+                    : ['id' => $trace['header']['id'], 'status' => 202];
+            }
+            $this->requests[] = $traces;
+
+            return Http::response(['results' => $results], 200);
+        });
+    }
+
     private function seedTraces(int $count): void
     {
         for ($i = 0; $i < $count; $i++) {
