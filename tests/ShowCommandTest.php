@@ -21,14 +21,24 @@ class ShowCommandTest extends BufferTestCase
         parent::setUp();
 
         $extension = $this->extension;
+        $fired = false;
+        Event::listen(CommandStarting::class, function (CommandStarting $event) use (&$fired): void {
+            $fired = $fired || $event->command === 'orders:import';
+        });
         // Registered this way because the console has already started here.
-        $this->app[Kernel::class]->registerCommand(new ClosureCommand('orders:import {--limit=}', function () use ($extension): int {
-            // Newer Laravel fires these itself, but not in a test.
+        $this->app[Kernel::class]->registerCommand(new ClosureCommand('orders:import {--limit=}', function () use ($extension, &$fired): int {
+            // Laravel 8 fires these itself; newer ones do too, but not in a test.
+            $byLaravel = $fired;
             $about = [new ArrayInput([]), new NullOutput()];
-            Event::dispatch(new CommandStarting('orders:import', ...$about));
+            if (!$byLaravel) {
+                Event::dispatch(new CommandStarting('orders:import', ...$about));
+            }
             $extension->calls[] = 'import of ' . $this->option('limit');
             $this->line('imported');
-            Event::dispatch(new CommandFinished('orders:import', $about[0], $about[1], 3));
+            if (!$byLaravel) {
+                Event::dispatch(new CommandFinished('orders:import', $about[0], $about[1], 3));
+            }
+            $fired = false;
 
             return 3;
         }));

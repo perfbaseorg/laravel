@@ -73,7 +73,7 @@ class FileBuffer extends TraceBuffer
         $content = $path === null ? false : @file_get_contents($path);
         $header = $content === false ? false : strpos($content, "\n");
 
-        return $content === false || $header === false ? null : substr($content, $header + 1);
+        return $content === false || $header === false ? null : (string) substr($content, $header + 1);
     }
 
     public function claim(string $token): ?array
