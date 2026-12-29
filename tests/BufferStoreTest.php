@@ -5,6 +5,7 @@ namespace Tests;
 require_once __DIR__ . '/BufferTestCase.php';
 
 use Illuminate\Console\Scheduling\Schedule;
+use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Cache;
@@ -271,6 +272,30 @@ class BufferStoreTest extends BufferTestCase
         $this->assertSame([], $this->scheduled(['perfbase.sending.mode' => 'sync']));
         $this->assertSame([], $this->scheduled(['perfbase.sending.every_minutes' => 0]));
         $this->assertSame([], $this->scheduled(['perfbase.sending.every_minutes' => null]));
+    }
+
+    public function testServersSharingACacheDoNotLockEachOtherOutOfTheirFiles(): void
+    {
+        // The overlap lock is named after the command and lives in the cache, which servers may share.
+        $this->assertStringContainsString((string) gethostname(), $this->scheduledCommand('file'));
+        $this->assertStringNotContainsString((string) gethostname(), $this->scheduledCommand('database'));
+
+        // The command takes the option that the schedule gives it.
+        config(['perfbase.sending.mode' => 'file']);
+        $this->assertSame(0, $this->app->make(Kernel::class)->call('perfbase:sync', ['--host' => 'web-1', '--dry-run' => true]));
+    }
+
+    private function scheduledCommand(string $mode): string
+    {
+        $this->scheduled(['perfbase.sending.mode' => $mode]);
+
+        foreach ($this->app->make(Schedule::class)->events() as $event) {
+            if (strpos((string) $event->command, 'perfbase:sync') !== false) {
+                return (string) $event->command;
+            }
+        }
+
+        $this->fail('perfbase:sync is not scheduled');
     }
 
     public function testMigrationIsLoadedOnlyForTheDatabaseAndCanBePublished(): void

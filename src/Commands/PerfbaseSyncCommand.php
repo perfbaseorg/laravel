@@ -22,7 +22,9 @@ class PerfbaseSyncCommand extends Command
     /** The ingest will never take such a trace, so it is not kept. */
     private const REFUSED = [400, 413, 415, 422];
 
-    protected $signature = 'perfbase:sync {--dry-run : Show what is waiting and send nothing}';
+    protected $signature = 'perfbase:sync
+        {--dry-run : Show what is waiting and send nothing}
+        {--host= : Set by the schedule in file mode, so each server has its own lock}';
 
     protected $description = 'Send the buffered traces to Perfbase';
 

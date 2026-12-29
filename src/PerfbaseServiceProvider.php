@@ -89,9 +89,10 @@ class PerfbaseServiceProvider extends ServiceProvider
         $minutes = (int) config('perfbase.sending.every_minutes', 1);
 
         if ($mode !== 'sync' && $minutes > 0) {
-            $this->callAfterResolving(Schedule::class, function (Schedule $schedule) use ($minutes): void {
+            $this->callAfterResolving(Schedule::class, function (Schedule $schedule) use ($mode, $minutes): void {
                 // The lock of a killed run must not stop sending for a day.
-                $schedule->command('perfbase:sync')
+                // Each server has its own files, so its own lock even when the cache is shared.
+                $schedule->command('perfbase:sync', $mode === 'file' ? ['--host' => (string) gethostname()] : [])
                     ->cron($minutes < 60 ? "*/$minutes * * * *" : '0 * * * *')
                     ->withoutOverlapping(2);
             });
