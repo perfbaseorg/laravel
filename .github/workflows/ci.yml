@@ -80,3 +80,27 @@ jobs:
 
       - name: Run PHPUnit tests
         run: ./vendor/bin/phpunit
+
+  new-app:
+    name: Install in a new Laravel app
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          path: package
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          tools: composer
+
+      - name: Create the app
+        run: composer create-project --no-interaction --no-progress --no-scripts laravel/laravel app
+
+      - name: Require this package, as a developer would
+        working-directory: app
+        run: |
+          composer config repositories.package '{"type":"path","url":"../package","options":{"symlink":false,"versions":{"perfbase/laravel":"dev-main"}}}'
+          composer require --no-interaction --no-progress --no-scripts perfbase/laravel:dev-main

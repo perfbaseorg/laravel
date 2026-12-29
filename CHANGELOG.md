@@ -2,6 +2,10 @@
 
 All notable changes to `perfbase/laravel` will be documented in this file.
 
+## 1.9.1 (2026-12-29)
+
+- Installs beside Guzzle 8, which new Laravel apps come with. Before, Composer fell back to an old version of this package there.
+
 ## 1.9.0 (2026-12-29)
 
 - Traces can be kept and sent in bulk: set `PERFBASE_SENDING` to `database` or `file`. `sync` stays the default.
