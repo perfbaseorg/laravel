@@ -246,7 +246,6 @@ Recorded attributes include:
 - `source=artisan`
 - `action`
 - `exit_code`
-- `exception` when present
 - `user_ip` set to the server IP address
 - `environment`
 - `app_version`
@@ -263,12 +262,20 @@ Recorded attributes include:
 - `action`
 - `queue`
 - `connection`
-- `exception` when present
+- `exception` when present (the class name only, never the message)
 - `user_ip` set to the server IP address
 - `environment`
 - `app_version`
 - `hostname`
 - `php_version`
+
+### Failed uploads and nested work
+
+A trace is cleared when its request, command or job ends, also when the upload fails. A trace that could not be sent is dropped, so it never ends up inside the next one.
+
+Work that runs inside other profiled work (a `sync` job inside a request, a job's `Artisan::call()`) is sent as part of the outer trace, with the outer attributes. Its exceptions are not recorded separately.
+
+A profile started during a queue job that is still open when the job ends is dropped and not sent. This happens on older Laravel when a command throws.
 
 ## Manual spans
 
@@ -290,7 +297,8 @@ try {
     Perfbase::setAttribute('status', 'success');
 } catch (\Exception $e) {
     Perfbase::setAttribute('status', 'error');
-    Perfbase::setAttribute('error_message', $e->getMessage());
+    // Messages can hold personal data, so record the class only.
+    Perfbase::setAttribute('error_class', get_class($e));
     throw $e;
 } finally {
     Perfbase::stopTraceSpan('custom-operation');
@@ -304,6 +312,9 @@ if (!$result->isSuccess()) {
         'message' => $result->getMessage(),
         'status_code' => $result->getStatusCode(),
     ]);
+
+    // A failed upload keeps the trace. Clear it, or it joins the next one.
+    Perfbase::reset();
 }
 ```
 

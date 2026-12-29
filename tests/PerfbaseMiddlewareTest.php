@@ -510,7 +510,7 @@ class PerfbaseMiddlewareTest extends TestCase
             $this->fail('Expected exception was not thrown');
         } catch (\Exception $e) {
             $this->assertSame('Test exception', $e->getMessage());
-            $this->assertContains('Test exception', $attributeCalls['exception'] ?? []);
+            $this->assertContains(\Exception::class, $attributeCalls['exception'] ?? []);
         }
     }
 

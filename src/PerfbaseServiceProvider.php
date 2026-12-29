@@ -9,6 +9,8 @@ use Illuminate\Foundation\Application;
 use Illuminate\Queue\Events\JobExceptionOccurred;
 use Illuminate\Queue\Events\JobProcessed;
 use Illuminate\Queue\Events\JobProcessing;
+use Illuminate\Queue\Jobs\Job as WorkerJob;
+use Illuminate\Queue\Jobs\SyncJob;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\ServiceProvider;
 use Perfbase\Laravel\Lifecycle\ConsoleTraceLifecycle;
@@ -44,6 +46,13 @@ class PerfbaseServiceProvider extends ServiceProvider
      * @var array<string, string>
      */
     private array $consoleSpanIds = [];
+
+    /**
+     * Running queue jobs, outermost first, each with the profiles that were
+     * already active when it started.
+     * @var array<int, array{job: string, earlier: array<int, AbstractProfiler>}>
+     */
+    private array $jobFrames = [];
 
     public function boot(): void
     {
@@ -121,6 +130,15 @@ class PerfbaseServiceProvider extends ServiceProvider
 
     private function registerEventListeners(): void
     {
+        // Before the queue lifecycle starts, so that it counts as the job's own.
+        Event::listen(JobProcessing::class, function (JobProcessing $event) {
+            try {
+                $this->openJobFrame($event->job);
+            } catch (\Throwable $e) {
+                $this->handleProfilingError($e, 'job_start');
+            }
+        });
+
         // Queue: JobProcessing → start, JobProcessed/JobExceptionOccurred → stop
         $this->registerEventPair(
             JobProcessing::class,
@@ -136,6 +154,62 @@ class PerfbaseServiceProvider extends ServiceProvider
             null,
             fn($event) => $this->createConsoleLifecycle($event)
         );
+
+        // After the queue lifecycle has stopped, drop what the job left open.
+        Event::listen([JobProcessed::class, JobExceptionOccurred::class], function ($event) {
+            try {
+                $this->closeJobFrame($event->job);
+            } catch (\Throwable $e) {
+                $this->handleProfilingError($e, 'job_end');
+            }
+        });
+    }
+
+    private function openJobFrame(Job $job): void
+    {
+        // A worker only picks up a new job once the last one is over, so
+        // anything still open from it lost its end event. A sync job runs
+        // inside the current work and leaves it alone.
+        if ($job instanceof WorkerJob && !$job instanceof SyncJob && $this->jobFrames !== []) {
+            $earlier = $this->jobFrames[0]['earlier'];
+            $this->jobFrames = [];
+            $this->dropProfiles($earlier);
+        }
+
+        $this->jobFrames[] = [
+            'job' => $this->queueJobKey($job),
+            'earlier' => AbstractProfiler::activeProfiles(),
+        ];
+    }
+
+    /**
+     * A command that throws may never report that it finished (older Laravel),
+     * so a profile that began during a job ends with the job.
+     */
+    private function closeJobFrame(Job $job): void
+    {
+        $key = $this->queueJobKey($job);
+
+        for ($i = count($this->jobFrames) - 1; $i >= 0; $i--) {
+            if ($this->jobFrames[$i]['job'] === $key) {
+                $earlier = $this->jobFrames[$i]['earlier'];
+                $this->jobFrames = array_slice($this->jobFrames, 0, $i);
+                $this->dropProfiles($earlier);
+                return;
+            }
+        }
+    }
+
+    /** @param array<int, AbstractProfiler> $earlier */
+    private function dropProfiles(array $earlier): void
+    {
+        foreach (AbstractProfiler::dropProfilesNotIn($earlier) as $lifecycle) {
+            $spanId = array_search($lifecycle, $this->spans, true);
+
+            if ($spanId !== false) {
+                unset($this->spans[$spanId]);
+            }
+        }
     }
 
     private function registerEventPair(
@@ -163,10 +237,7 @@ class PerfbaseServiceProvider extends ServiceProvider
             try {
                 $spanId = $this->getSpanId($event);
                 if ($spanId && isset($this->spans[$spanId])) {
-                    $lifecycle = $this->spans[$spanId];
-                    $this->handleEventData($event, $lifecycle);
-                    $lifecycle->stopProfiling();
-                    unset($this->spans[$spanId]);
+                    $this->finishSpan($event, $spanId);
                 }
             } catch (\Throwable $e) {
                 $this->handleProfilingError($e, 'event_stop');
@@ -178,15 +249,25 @@ class PerfbaseServiceProvider extends ServiceProvider
                 try {
                     $spanId = $this->getSpanId($event);
                     if ($spanId && isset($this->spans[$spanId])) {
-                        $lifecycle = $this->spans[$spanId];
-                        $this->handleEventData($event, $lifecycle);
-                        $lifecycle->stopProfiling();
-                        unset($this->spans[$spanId]);
+                        $this->finishSpan($event, $spanId);
                     }
                 } catch (\Throwable $e) {
                     $this->handleProfilingError($e, 'event_error');
                 }
             });
+        }
+    }
+
+    /** @param JobProcessed|JobExceptionOccurred|CommandFinished $event */
+    private function finishSpan(object $event, string $spanId): void
+    {
+        $lifecycle = $this->spans[$spanId];
+        unset($this->spans[$spanId]);
+
+        try {
+            $this->handleEventData($event, $lifecycle);
+        } finally {
+            $lifecycle->stopProfiling();
         }
     }
 
@@ -210,12 +291,18 @@ class PerfbaseServiceProvider extends ServiceProvider
         return new ConsoleTraceLifecycle($event->command);
     }
 
+    private function queueJobKey(Job $job): string
+    {
+        // Sync jobs all have an empty ID, so a job run inside another would
+        // take over its parent's entry.
+        return (string) ($job->getJobId() ?: spl_object_hash($job));
+    }
+
     /** @param JobProcessing|CommandStarting $event */
     private function storeSpanId(object $event, string $spanId): void
     {
         if ($event instanceof JobProcessing) {
-            $jobId = $event->job->getJobId() ?? spl_object_hash($event->job);
-            $this->queueSpanIds[$jobId] = $spanId;
+            $this->queueSpanIds[$this->queueJobKey($event->job)] = $spanId;
         } elseif ($event instanceof CommandStarting && $event->command) {
             $this->consoleSpanIds[$event->command] = $spanId;
         }
@@ -225,7 +312,7 @@ class PerfbaseServiceProvider extends ServiceProvider
     private function getSpanId(object $event): ?string
     {
         if ($event instanceof JobProcessed || $event instanceof JobExceptionOccurred) {
-            $jobId = $event->job->getJobId() ?? spl_object_hash($event->job);
+            $jobId = $this->queueJobKey($event->job);
             $spanId = $this->queueSpanIds[$jobId] ?? null;
             unset($this->queueSpanIds[$jobId]);
             return $spanId;
@@ -244,7 +331,7 @@ class PerfbaseServiceProvider extends ServiceProvider
     private function handleEventData(object $event, AbstractProfiler $lifecycle): void
     {
         if ($event instanceof JobExceptionOccurred) {
-            $lifecycle->setException($event->exception->getMessage());
+            $lifecycle->setException($event->exception);
         } elseif ($event instanceof CommandFinished) {
             $lifecycle->setExitCode($event->exitCode);
         }

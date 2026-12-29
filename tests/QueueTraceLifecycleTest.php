@@ -142,10 +142,10 @@ class QueueTraceLifecycleTest extends TestCase
     public function testSetExceptionAttribute(): void
     {
         $lifecycle = new QueueTraceLifecycle('App\Jobs\Failing', 'default', 'redis');
-        $lifecycle->setException('Something went wrong');
+        $lifecycle->setException(new \RuntimeException('Something went wrong'));
 
         $attrs = $this->getAttributes($lifecycle);
-        $this->assertSame('Something went wrong', $attrs['exception']);
+        $this->assertSame(\RuntimeException::class, $attrs['exception']);
     }
 
     public function testStartProfilingUsesQueueSpanName(): void

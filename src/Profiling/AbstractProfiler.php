@@ -10,6 +10,7 @@ use Perfbase\SDK\Exception\PerfbaseInvalidSpanException;
 use Perfbase\Laravel\Support\PackageVersion;
 use Perfbase\SDK\Perfbase as PerfbaseClient;
 use RuntimeException;
+use Throwable;
 
 abstract class AbstractProfiler
 {
@@ -27,13 +28,15 @@ abstract class AbstractProfiler
     private bool $started = false;
 
     /**
-     * Span names currently owned by a profiling lifecycle, per process,
-     * mapped to the client that started them.
+     * The lifecycles currently profiling in this process, keyed by span name,
+     * in the order they started.
      *
      * Lifecycles of the same kind share one span name ("artisan", "queue"),
      * so a nested one (Artisan::call() inside a command, a sync job inside a
-     * job) must not touch the span its parent already owns.
-     * @var array<string, PerfbaseClient>
+     * job) must not touch the span its parent already owns. A nested one of
+     * another kind (a sync job inside a request) runs its own span, but only
+     * the outermost lifecycle submits and clears the trace.
+     * @var array<string, self>
      */
     private static array $activeSpans = [];
 
@@ -84,14 +87,27 @@ abstract class AbstractProfiler
             return;
         }
 
-        $this->perfbase->startTraceSpan($this->spanName);
-        self::$activeSpans[$this->spanName] = $this->perfbase;
+        // Drop a stale entry first, so that the new one goes to the end.
+        unset(self::$activeSpans[$this->spanName]);
+        self::$activeSpans[$this->spanName] = $this;
         $this->started = true;
-        $this->setDefaultAttributes();
+
+        try {
+            $this->perfbase->startTraceSpan($this->spanName);
+            $this->setDefaultAttributes();
+        } catch (Throwable $e) {
+            $this->discardProfiling();
+
+            throw $e;
+        }
     }
 
     /**
      * Stop profiling and submit the trace.
+     *
+     * The outermost lifecycle always leaves the extension empty, whether or
+     * not the trace could be sent. A nested one stops its own span only, and
+     * its calls are sent with the outer trace.
      *
      * On submission failure, the error is logged but not re-thrown
      * so profiling never disrupts the application.
@@ -104,11 +120,27 @@ abstract class AbstractProfiler
             return;
         }
 
+        // An outer lifecycle has already finished and cleared this one.
+        if ((self::$activeSpans[$this->spanName] ?? null) !== $this) {
+            $this->started = false;
+            return;
+        }
+
+        if ($this->isNested()) {
+            try {
+                $this->perfbase->stopTraceSpan($this->spanName);
+            } finally {
+                $this->started = false;
+                unset(self::$activeSpans[$this->spanName]);
+            }
+
+            return;
+        }
+
         try {
             $this->finishProfiling();
         } finally {
-            $this->started = false;
-            self::releaseSpan($this->spanName, $this->perfbase);
+            $this->discardProfiling();
         }
     }
 
@@ -118,12 +150,7 @@ abstract class AbstractProfiler
             $this->perfbase->setAttribute($key, $value);
         }
 
-        if (!$this->perfbase->stopTraceSpan($this->spanName)) {
-            return;
-        }
-
-        if (!$this->shouldSubmitTrace()) {
-            $this->perfbase->reset();
+        if (!$this->perfbase->stopTraceSpan($this->spanName) || !$this->shouldSubmitTrace()) {
             return;
         }
 
@@ -141,16 +168,96 @@ abstract class AbstractProfiler
         }
     }
 
-    private static function isSpanOwned(string $spanName, PerfbaseClient $client): bool
+    /**
+     * Whether a lifecycle that started before this one, on the same client,
+     * is still profiling.
+     */
+    private function isNested(): bool
     {
-        return isset(self::$activeSpans[$spanName]) && self::$activeSpans[$spanName] === $client;
+        foreach (self::$activeSpans as $lifecycle) {
+            if ($lifecycle === $this) {
+                return false;
+            }
+
+            if ($lifecycle->perfbase === $this->perfbase) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
-    private static function releaseSpan(string $spanName, PerfbaseClient $client): void
+    /**
+     * Give up this lifecycle. Unless it is nested, also clear the trace and
+     * every lifecycle left inside it (one whose stop event never fired).
+     */
+    private function discardProfiling(): void
     {
-        if (self::isSpanOwned($spanName, $client)) {
-            unset(self::$activeSpans[$spanName]);
+        $nested = $this->isNested();
+        $this->started = false;
+
+        if ($nested) {
+            unset(self::$activeSpans[$this->spanName]);
+            return;
         }
+
+        foreach (self::$activeSpans as $spanName => $lifecycle) {
+            if ($lifecycle->perfbase === $this->perfbase) {
+                unset(self::$activeSpans[$spanName]);
+            }
+        }
+
+        $this->perfbase->reset();
+    }
+
+    private static function isSpanOwned(string $spanName, PerfbaseClient $client): bool
+    {
+        return isset(self::$activeSpans[$spanName]) && self::$activeSpans[$spanName]->perfbase === $client;
+    }
+
+    /**
+     * The lifecycles profiling right now, in the order they started.
+     *
+     * @internal
+     * @return array<int, self>
+     */
+    public static function activeProfiles(): array
+    {
+        return array_values(self::$activeSpans);
+    }
+
+    /**
+     * Stop, without sending, every profile that is active now but is not in
+     * $earlier. The trace is cleared unless an earlier profile still owns it.
+     *
+     * @internal
+     * @param array<int, self> $earlier
+     * @return array<int, self> The dropped lifecycles
+     */
+    public static function dropProfilesNotIn(array $earlier): array
+    {
+        $dropped = [];
+
+        // Innermost first, so that each one still sees what surrounds it.
+        foreach (array_reverse(self::activeProfiles()) as $lifecycle) {
+            if (in_array($lifecycle, $earlier, true)) {
+                continue;
+            }
+
+            // An outer one in this list may already have cleared it.
+            if ((self::$activeSpans[$lifecycle->spanName] ?? null) !== $lifecycle) {
+                continue;
+            }
+
+            try {
+                $lifecycle->perfbase->stopTraceSpan($lifecycle->spanName);
+            } finally {
+                $lifecycle->discardProfiling();
+                $dropped[] = $lifecycle;
+            }
+        }
+
+        return $dropped;
     }
 
     /**
@@ -250,13 +357,14 @@ abstract class AbstractProfiler
     }
 
     /**
-     * Set exception information for the current trace
+     * Set exception information for the current trace.
      *
-     * @param string $message
+     * Only the class name is recorded: a message can hold personal data.
      */
-    public function setException(string $message): void
+    public function setException(Throwable $exception): void
     {
-        $this->setAttribute('exception', $message);
+        // An anonymous class name carries a file path after a null byte.
+        $this->setAttribute('exception', explode("\0", get_class($exception))[0]);
     }
 
     /**

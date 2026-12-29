@@ -123,7 +123,7 @@ class EventFlowTest extends TestCase
         $this->perfbaseClient->shouldHaveReceived('stopTraceSpan')->once();
         $this->perfbaseClient->shouldHaveReceived('submitTrace')->once();
         $this->perfbaseClient->shouldHaveReceived('setAttribute')
-            ->with('exception', 'Job failed');
+            ->with('exception', \RuntimeException::class);
         $this->assertTrue(true);
     }
 
