@@ -2,7 +2,7 @@
 
 All notable changes to `perfbase/laravel` will be documented in this file.
 
-## Unreleased
+## 1.9.0 (2026-12-29)
 
 - Traces can be kept and sent in bulk: set `PERFBASE_SENDING` to `database` or `file`. `sync` stays the default.
 - New commands `perfbase:sync` and `perfbase:clear`. In the two new modes `perfbase:sync` is scheduled for you.
