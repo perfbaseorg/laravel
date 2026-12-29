@@ -146,6 +146,11 @@ return [
 | `PERFBASE_LOG_ERRORS` | `true` | Log profiling failures when debug is off |
 | `PERFBASE_TIMEOUT` | `5` | Trace submission timeout in seconds |
 | `PERFBASE_PROXY` | `null` | Optional outbound proxy |
+| `PERFBASE_SENDING` | `sync` | `sync`, `database` or `file`, see [Sending](#sending) |
+| `PERFBASE_SENDING_EVERY` | `1` | Minutes between `perfbase:sync` runs; `0` to schedule it yourself |
+| `PERFBASE_BUFFER_MAX_MB` | `100` | Largest buffer |
+| `PERFBASE_BUFFER_MAX_HOURS` | `24` | Oldest trace that is still sent |
+| `PERFBASE_BUFFER_CONNECTION` | default connection | Database connection for `database` |
 | `PERFBASE_FLAGS` | `FeatureFlags::DefaultFlags` | Perfbase extension feature flags |
 
 `profile_http_status_codes` is configured in `config/perfbase.php`. The default `[...range(200, 299), ...range(500, 599)]` submits successful responses and server errors, while dropping common noisy client responses such as `404`. Add codes such as `404` if you want to keep them.
@@ -212,6 +217,43 @@ Supported filter styles:
 
 The published config excludes common Laravel framework-noise routes by default: `/up`, `/sanctum/csrf-cookie`, `telescope/*`, `horizon/*`, `pulse/*`, `livewire/*`, `/_ignition/*`, and all `OPTIONS` requests. Remove any of those entries from `exclude.http` if you want to profile them.
 
+## Sending
+
+| `PERFBASE_SENDING` | What happens | Choose it when |
+| --- | --- | --- |
+| `sync` (default) | Each trace is sent when its request, command or job ends | You want no setup and can spare the upload time |
+| `database` | The trace is saved as one row; `php artisan perfbase:sync` sends rows in bulk | Requests should wait for one database insert, not for an upload, or you have several servers |
+| `file` | The trace is saved as one file in `storage/perfbase`; `php artisan perfbase:sync` sends them | Requests should wait for one local file write only, and you want no database writes |
+
+For `database`, run `php artisan migrate` after setting the mode. To change the migration first, publish it:
+
+```bash
+php artisan vendor:publish --tag="perfbase-migrations"
+```
+
+The package adds `perfbase:sync` to Laravel's scheduler every minute, so your usual `schedule:run` cron entry is enough. To run it on your own terms, set `PERFBASE_SENDING_EVERY=0` and add it yourself:
+
+```php
+// routes/console.php (Laravel 11+), or app/Console/Kernel.php as $schedule->command(...)
+Schedule::command('perfbase:sync')->everyFiveMinutes()->withoutOverlapping(2);
+```
+
+- `php artisan perfbase:sync --dry-run` shows how much is waiting.
+- `php artisan perfbase:clear` deletes what is waiting. It asks first; `--force` does not.
+- With `file`, only the owner can read the folder, so run the scheduler as the same user as your app. Each server has its own folder and needs its own scheduler.
+- With `database`, a connection of its own (`PERFBASE_BUFFER_CONNECTION`) keeps traces out of your app's transactions.
+
+### Limits
+
+- Buffer full (100 MB): new traces are dropped, with at most one log line per hour. The size is checked about every 10 seconds, so it can run slightly over.
+- Trace older than 24 hours: deleted unsent, and the number is logged.
+- Ingest unreachable, key refused or monthly limit reached: everything waits for the next run.
+- A trace the ingest will never accept (too large or malformed): deleted and logged.
+- One upload may take 60 seconds; `PERFBASE_TIMEOUT` only limits how long connecting may take.
+- A run stops after 50 seconds. A run that is killed loses nothing; its traces are free again after 2 minutes. A trace the ingest had already accepted may then be sent twice.
+
+`Perfbase::submitTrace()`, which you call yourself for [manual spans](#manual-spans), always sends at once.
+
 ## How it behaves
 
 ### HTTP requests
@@ -271,7 +313,7 @@ Recorded attributes include:
 
 ### Failed uploads and nested work
 
-A trace is cleared when its request, command or job ends, also when the upload fails. A trace that could not be sent is dropped, so it never ends up inside the next one.
+A trace is cleared when its request, command or job ends, also when the upload fails, so it never ends up inside the next one. With the default `sync` sending, a trace that could not be sent is dropped. See [Sending](#sending) to keep it and try again.
 
 Work that runs inside other profiled work (a `sync` job inside a request, a job's `Artisan::call()`) is sent as part of the outer trace, with the outer attributes. Its exceptions are not recorded separately.
 

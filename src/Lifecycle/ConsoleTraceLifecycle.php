@@ -18,6 +18,11 @@ class ConsoleTraceLifecycle extends AbstractProfiler
 
     protected function shouldProfile(): bool
     {
+        // Profiling the sending of traces would make a new trace each time.
+        if (strpos($this->command, 'perfbase:') === 0) {
+            return false;
+        }
+
         return FilterMatcher::passesConfigFilters([$this->command], 'artisan');
     }
 

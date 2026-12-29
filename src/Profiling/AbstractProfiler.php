@@ -3,10 +3,13 @@
 namespace Perfbase\Laravel\Profiling;
 
 use Illuminate\Contracts\Container\BindingResolutionException;
+use Perfbase\Laravel\Buffer\TraceBuffer;
 use Perfbase\Laravel\Support\PerfbaseErrorHandling;
 use Perfbase\SDK\Exception\PerfbaseException;
 use Perfbase\SDK\Exception\PerfbaseExtensionException;
 use Perfbase\SDK\Exception\PerfbaseInvalidSpanException;
+use Perfbase\SDK\Extension\ExtensionInterface;
+use Perfbase\SDK\Extension\PerfbaseExtension;
 use Perfbase\Laravel\Support\PackageVersion;
 use Perfbase\SDK\Perfbase as PerfbaseClient;
 use RuntimeException;
@@ -154,6 +157,12 @@ abstract class AbstractProfiler
             return;
         }
 
+        $buffer = TraceBuffer::make();
+        if ($buffer !== null) {
+            $this->bufferTrace($buffer);
+            return;
+        }
+
         $result = $this->perfbase->submitTrace();
 
         if (!$result->isSuccess()) {
@@ -166,6 +175,33 @@ abstract class AbstractProfiler
                 'submit'
             );
         }
+    }
+
+    /**
+     * Take the finished trace from the extension and keep it for perfbase:sync.
+     */
+    private function bufferTrace(TraceBuffer $buffer): void
+    {
+        /** @var ExtensionInterface $extension */
+        $extension = app()->bound(ExtensionInterface::class)
+            ? app(ExtensionInterface::class)
+            : new PerfbaseExtension();
+
+        try {
+            // As submitTrace() does, so that both ways record the same.
+            $this->perfbase->setAttribute('feature_flags', (string) $extension->getFlags());
+            $payload = $this->perfbase->getTraceData();
+            $version = $extension->getVersion();
+            $wireVersion = $extension->getWireVersion();
+        } finally {
+            $this->perfbase->reset();
+        }
+
+        if ($payload === '' || $version === '' || $wireVersion <= 0) {
+            throw new PerfbaseException('Extension returned no usable trace');
+        }
+
+        $buffer->store($payload, $version, $wireVersion);
     }
 
     /**

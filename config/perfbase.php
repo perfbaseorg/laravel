@@ -109,6 +109,42 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Sending - When and how finished traces are sent.
+    |--------------------------------------------------------------------------
+    |
+    | mode: 'sync' sends each trace as soon as it is finished. 'database' and
+    | 'file' keep it, and `php artisan perfbase:sync` sends the waiting traces
+    | in bulk.
+    |
+    | every_minutes: how often the package schedules perfbase:sync (1 to 59).
+    | Set it to null or 0 to schedule the command yourself.
+    |
+    | max_megabytes: a fuller buffer drops new traces.
+    | max_age_hours: older traces are deleted unsent.
+    |
+    | database: run `php artisan migrate` after choosing this mode. The default
+    | connection is used unless you name one.
+    |
+    | file: the folder is readable by its owner only, so run the scheduler as
+    | the same user as your app.
+    |
+    */
+    'sending' => [
+        'mode' => env('PERFBASE_SENDING', 'sync'),
+        'every_minutes' => env('PERFBASE_SENDING_EVERY', 1),
+        'max_megabytes' => env('PERFBASE_BUFFER_MAX_MB', 100),
+        'max_age_hours' => env('PERFBASE_BUFFER_MAX_HOURS', 24),
+        'database' => [
+            'connection' => env('PERFBASE_BUFFER_CONNECTION'),
+            'table' => 'perfbase_traces',
+        ],
+        'file' => [
+            'path' => storage_path('perfbase'),
+        ],
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Profiler Flags - Used to control the profiler features.
     |--------------------------------------------------------------------------
     |

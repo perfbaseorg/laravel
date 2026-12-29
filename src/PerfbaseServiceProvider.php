@@ -4,6 +4,7 @@ namespace Perfbase\Laravel;
 
 use Illuminate\Console\Events\CommandFinished;
 use Illuminate\Console\Events\CommandStarting;
+use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Contracts\Queue\Job;
 use Illuminate\Foundation\Application;
 use Illuminate\Queue\Events\JobExceptionOccurred;
@@ -13,6 +14,9 @@ use Illuminate\Queue\Jobs\Job as WorkerJob;
 use Illuminate\Queue\Jobs\SyncJob;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\ServiceProvider;
+use Perfbase\Laravel\Buffer\TraceBuffer;
+use Perfbase\Laravel\Commands\PerfbaseClearCommand;
+use Perfbase\Laravel\Commands\PerfbaseSyncCommand;
 use Perfbase\Laravel\Lifecycle\ConsoleTraceLifecycle;
 use Perfbase\Laravel\Lifecycle\QueueTraceLifecycle;
 use Perfbase\Laravel\Profiling\AbstractProfiler;
@@ -60,10 +64,37 @@ class PerfbaseServiceProvider extends ServiceProvider
             $this->publishes([
                 __DIR__ . '/../config/perfbase.php' => config_path('perfbase.php'),
             ], 'perfbase-config');
+            $this->publishes([
+                __DIR__ . '/../database/migrations' => database_path('migrations'),
+            ], 'perfbase-migrations');
         }
+
+        $this->registerBuffering();
 
         if (PerfbaseConfig::enabled()) {
             $this->registerEventListeners();
+        }
+    }
+
+    private function registerBuffering(): void
+    {
+        $this->commands([PerfbaseSyncCommand::class, PerfbaseClearCommand::class]);
+
+        $mode = TraceBuffer::mode();
+
+        if ($mode === 'database') {
+            $this->loadMigrationsFrom(__DIR__ . '/../database/migrations');
+        }
+
+        $minutes = (int) config('perfbase.sending.every_minutes', 1);
+
+        if ($mode !== 'sync' && $minutes > 0) {
+            $this->callAfterResolving(Schedule::class, function (Schedule $schedule) use ($minutes): void {
+                // The lock of a killed run must not stop sending for a day.
+                $schedule->command('perfbase:sync')
+                    ->cron($minutes < 60 ? "*/$minutes * * * *" : '0 * * * *')
+                    ->withoutOverlapping(2);
+            });
         }
     }
 
