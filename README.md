@@ -45,7 +45,7 @@ composer require perfbase/laravel:^1.0
 Install the native Perfbase extension if it is not already available:
 
 ```bash
-bash -c "$(curl -fsSL https://cdn.perfbase.com/install.sh)"
+curl -fsSL https://cdn.perfbase.com/install.sh | bash
 ```
 
 Restart PHP-FPM, Octane workers, Horizon workers, or your web server after installing the extension.
@@ -475,7 +475,7 @@ public function test_something()
 ```bash
 php -m | grep perfbase
 php --ini
-bash -c "$(curl -fsSL https://cdn.perfbase.com/install.sh)"
+curl -fsSL https://cdn.perfbase.com/install.sh | bash
 ```
 
 ### High overhead
